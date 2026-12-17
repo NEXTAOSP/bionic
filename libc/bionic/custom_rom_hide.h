@@ -19,14 +19,23 @@
 
 #include <sys/cdefs.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+
+#define CUSTOM_ROM_HIDE_CMDLINE       (1u << 0)
+#define CUSTOM_ROM_HIDE_SELINUX_VINTF (1u << 1)
+#define CUSTOM_ROM_HIDE_RRO_MAPS      (1u << 2)
+#define CUSTOM_ROM_HIDE_PATHS         (1u << 3)
+#define CUSTOM_ROM_HIDE_PROPS         (1u << 4)
+#define CUSTOM_ROM_HIDE_MOUNTS_STATFS (1u << 5)
 
 struct statfs;
 struct statx;
 
 __BEGIN_DECLS
 
+void custom_rom_hide_set_mask(uint32_t mask);
 bool custom_rom_hide_is_app_process();
 
 bool custom_rom_hide_should_block(const char* path);

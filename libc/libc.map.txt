@@ -1633,6 +1633,7 @@ LIBC_37 { # introduced=37
 
 LIBC_PRIVATE {
   global:
+    custom_rom_hide_set_mask;
     __accept4; # arm x86
     __adddf3; # arm
     __addsf3; # arm
