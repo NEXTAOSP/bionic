@@ -37,6 +37,7 @@ __BEGIN_DECLS
 
 void custom_rom_hide_set_mask(uint32_t mask);
 bool custom_rom_hide_is_app_process();
+bool custom_rom_hide_should_hide_priority(int which, id_t who);
 
 bool custom_rom_hide_should_block(const char* path);
 bool custom_rom_hide_should_block_at(int dirfd, const char* path);

@@ -17,6 +17,7 @@
  */
 
 #include "custom_rom_hide.h"
+#include "custom_rom_hide_extra.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +29,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
@@ -110,13 +112,19 @@ static const PrefixEntry kRomArtifactPrefixes[] = {
     PE("com.nextaosp."),
     PE("org.auroraaosp."),
     PE("org.auroraos."),
+    PE("vendor.lineage."),
+    PE("vendor.voltage."),
+    PE("vendor.nextaosp."),
+    CUSTOM_ROM_HIDE_EXTRA_ARTIFACT_PREFIXES
     { nullptr, 0 }
 };
 
 static const PrefixEntry kProcFilterKeywords[] = {
-    PE("lineage"), PE("Lineage"), PE("voltage"), PE("VoltageOS"),
+    PE("lineage"), PE("Lineage"), PE("LINEAGE"),
+    PE("voltage"), PE("Voltage"), PE("VoltageOS"), PE("VOLTAGE"),
     PE("omnirom"), PE("aospa"), PE("nextaosp"), PE("NEXTAOSP"),
     PE("auroraaosp"), PE("AuroraAOSP"),
+    CUSTOM_ROM_HIDE_EXTRA_KEYWORDS
     { nullptr, 0 }
 };
 
@@ -131,9 +139,24 @@ static const PrefixEntry kConfigDirs[] = {
     PE("/product/etc/permissions"), PE("/vendor/etc/permissions"),
     PE("/system/etc/sysconfig"),    PE("/system_ext/etc/sysconfig"),
     PE("/product/etc/sysconfig"),
+    PE("/odm/etc/permissions"),     PE("/odm/etc/sysconfig"),
     PE("/system/etc/vintf"),        PE("/system_ext/etc/vintf"),
     PE("/product/etc/vintf"),       PE("/vendor/etc/vintf"),
+    PE("/odm/etc/vintf"),
+    PE("/system/etc/vintf/manifest"),     PE("/system_ext/etc/vintf/manifest"),
+    PE("/product/etc/vintf/manifest"),    PE("/vendor/etc/vintf/manifest"),
+    PE("/odm/etc/vintf/manifest"),
     { nullptr, 0 }
+};
+
+static const char* const kExtraBlockedPaths[] = {
+    CUSTOM_ROM_HIDE_EXTRA_BLOCKED_PATHS
+    nullptr
+};
+
+static const char* const kExtraFilteredXmlPaths[] = {
+    CUSTOM_ROM_HIDE_EXTRA_FILTERED_XML_PATHS
+    nullptr
 };
 
 static const char* const kMountFilterKeywords[] = {
@@ -484,6 +507,34 @@ static bool is_blocked_dir(const char* path) {
     return false;
 }
 
+static bool is_extra_blocked_path(const char* path) {
+    for (const char* const* p = kExtraBlockedPaths; *p; ++p) {
+        if (strcmp(path, *p) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_extra_blocked_basename(const char* name) {
+    for (const char* const* p = kExtraBlockedPaths; *p; ++p) {
+        if (strcmp(path_basename(*p), name) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_rom_config_artifact(const char* path) {
+    const char* rest = nullptr;
+    for (const PrefixEntry* d = kConfigDirs; d->str; ++d) {
+        if (strncmp(path, d->str, d->len) == 0 && path[d->len] == '/') {
+            rest = path + d->len + 1;
+            break;
+        }
+    }
+    if (!rest) return false;
+    const char* slash = strrchr(rest, '/');
+    const char* base = slash ? slash + 1 : rest;
+    return basename_is_rom_artifact(base) || name_has_rom_keyword(base);
+}
+
 static bool is_rom_path(const char* path) {
     if (!path || path[0] != '/') return false;
 
@@ -501,6 +552,8 @@ static bool is_rom_path(const char* path) {
 
     if (is_blocked_dir(clean)) return true;
     if (is_rom_framework_artifact(clean)) return true;
+    if (is_extra_blocked_path(clean)) return true;
+    if (is_rom_config_artifact(clean)) return true;
     return false;
 }
 
@@ -541,6 +594,8 @@ bool custom_rom_hide_should_block_at(int dirfd, const char* path) {
                 if (strcmp(base, *dn) == 0) { candidate = true; break; }
             }
             if (!candidate && basename_is_rom_artifact(base)) candidate = true;
+            if (!candidate && name_has_rom_keyword(base)) candidate = true;
+            if (!candidate && is_extra_blocked_basename(base)) candidate = true;
         }
         if (candidate) {
             char dir_path[256];
@@ -581,6 +636,7 @@ bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name) {
     }
     if (!maybe && basename_is_rom_artifact(name)) maybe = true;
     if (!maybe && name_has_rom_keyword(name)) maybe = true;
+    if (!maybe && is_extra_blocked_basename(name)) maybe = true;
     if (!maybe) return false;
 
     int saved_errno = errno;
@@ -1075,8 +1131,31 @@ static const char* const kVintfFilterPaths[] = {
 };
 
 static const char* const kVintfFilterKeywords[] = {
-    "lineage", "Lineage", "voltage", "VoltageOS", "nextaosp", "NEXTAOSP", "aurora", nullptr
+    "lineage", "Lineage", "LINEAGE", "voltage", "Voltage", "VoltageOS", "VOLTAGE",
+    "nextaosp", "NEXTAOSP", "aurora", "Aurora",
+    CUSTOM_ROM_HIDE_EXTRA_VINTF_KEYWORDS
+    nullptr
 };
+
+static bool is_xml_in_filter_dir(const char* path) {
+    size_t len = strlen(path);
+    if (len < 4 || strcmp(path + len - 4, ".xml") != 0) return false;
+    static const PrefixEntry kXmlFilterDirs[] = {
+        PE("/system/etc/vintf/manifest"),     PE("/system_ext/etc/vintf/manifest"),
+        PE("/product/etc/vintf/manifest"),    PE("/vendor/etc/vintf/manifest"),
+        PE("/odm/etc/vintf/manifest"),
+        PE("/system/etc/permissions"),        PE("/system_ext/etc/permissions"),
+        PE("/product/etc/permissions"),       PE("/vendor/etc/permissions"),
+        PE("/odm/etc/permissions"),
+        PE("/system/etc/sysconfig"),          PE("/system_ext/etc/sysconfig"),
+        PE("/product/etc/sysconfig"),         PE("/odm/etc/sysconfig"),
+        { nullptr, 0 }
+    };
+    for (const PrefixEntry* d = kXmlFilterDirs; d->str; ++d) {
+        if (strncmp(path, d->str, d->len) == 0 && path[d->len] == '/') return true;
+    }
+    return false;
+}
 #endif
 
 int custom_rom_hide_filter_vintf(const char* path) {
@@ -1087,10 +1166,22 @@ int custom_rom_hide_filter_vintf(const char* path) {
     if (!has_hide_bit(CUSTOM_ROM_HIDE_SELINUX_VINTF) || !is_app_process()) return -1;
     if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
 
+    if (has_hide_bit(CUSTOM_ROM_HIDE_PATHS) && is_rom_path(path)) {
+        return -1;
+    }
+
     int saved_errno = errno;
     bool match = false;
     for (const char* const* p = kVintfFilterPaths; *p; ++p) {
         if (strcmp(path, *p) == 0) { match = true; break; }
+    }
+    if (!match) {
+        for (const char* const* p = kExtraFilteredXmlPaths; *p; ++p) {
+            if (strcmp(path, *p) == 0) { match = true; break; }
+        }
+    }
+    if (!match && is_xml_in_filter_dir(path)) {
+        match = true;
     }
     if (!match) { errno = saved_errno; return -1; }
 
@@ -1100,8 +1191,12 @@ int custom_rom_hide_filter_vintf(const char* path) {
     int mem_fd = filter_file_with(path, [](const char* line, void* raw_ctx) {
         VintfCtx* ctx = static_cast<VintfCtx*>(raw_ctx);
         bool keyword_hit = line_contains_any(line, kVintfFilterKeywords);
-        bool opens_block = strstr(line, "<hal") != nullptr || strstr(line, "<interface") != nullptr;
-        bool closes_block = strstr(line, "</hal>") != nullptr || strstr(line, "</interface>") != nullptr;
+        bool opens_block = strstr(line, "<hal") != nullptr
+                || strstr(line, "<interface") != nullptr
+                || strstr(line, "<privapp-permissions") != nullptr;
+        bool closes_block = strstr(line, "</hal>") != nullptr
+                || strstr(line, "</interface>") != nullptr
+                || strstr(line, "</privapp-permissions>") != nullptr;
 
         if (ctx->skip_depth > 0) {
             if (opens_block) ctx->skip_depth++;
@@ -1128,7 +1223,9 @@ int custom_rom_hide_filter_vintf(const char* path) {
 static const char* const kSpoofedEmptyProps[] = {
     "ro.voltage.version", "ro.lineage.version", "ro.lineage.build.version", "org.voltage.version",
     "ro.voltageversion", "ro.modversion", "init.svc_debug_pid.adb_root",
-    "init.svc.adb_root", "service.adb.root", nullptr
+    "init.svc.adb_root", "service.adb.root",
+    CUSTOM_ROM_HIDE_EXTRA_EMPTY_PROPS
+    nullptr
 };
 
 static const PrefixEntry kSpoofedEmptyPropPrefixes[] = {
@@ -1302,4 +1399,12 @@ void custom_rom_hide_spoof_fd_statfs(int fd, struct statfs* sf) {
         normalize_statfs_type(sf);
     }
     errno = saved_errno;
+}
+
+bool custom_rom_hide_should_hide_priority(int which, id_t who) {
+    (void)which;
+    (void)who;
+    // Disabled: unconditional ESRCH spoofing triggers fgetpriority detectors
+    // (e.g. Chunqiu :fgp_probe / :fgetpriority_probe).
+    return false;
 }
